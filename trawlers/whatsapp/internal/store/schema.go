@@ -67,6 +67,7 @@ create table if not exists messages (
 
 create index if not exists idx_messages_chat_ts on messages(chat_jid, ts);
 create index if not exists idx_messages_chat_msg on messages(chat_jid, msg_id);
+create index if not exists idx_messages_msg_id on messages(msg_id);
 create index if not exists idx_messages_ts on messages(ts);
 create index if not exists idx_messages_sender on messages(sender_jid);
 

@@ -164,11 +164,15 @@ func SnapshotPath(ctx context.Context, path string) (Snapshot, error) {
 }
 
 func Extract(ctx context.Context, snap Snapshot) (WhatsAppDesktopSnapshot, error) {
+	return ExtractSince(ctx, snap, 0)
+}
+
+func ExtractSince(ctx context.Context, snap Snapshot, afterSourcePK int64) (WhatsAppDesktopSnapshot, error) {
 	contacts, names, err := readContacts(ctx, filepath.Join(snap.Root, contactsDBName))
 	if err != nil {
 		return WhatsAppDesktopSnapshot{}, err
 	}
-	chats, groups, participants, messages, mediaCount, err := readChats(ctx, filepath.Join(snap.Root, chatDBName), snap.SourcePath, names)
+	chats, groups, participants, messages, mediaCount, err := readChats(ctx, filepath.Join(snap.Root, chatDBName), snap.SourcePath, names, afterSourcePK)
 	if err != nil {
 		return WhatsAppDesktopSnapshot{}, err
 	}
@@ -178,6 +182,8 @@ func Extract(ctx context.Context, snap Snapshot) (WhatsAppDesktopSnapshot, error
 func Import(ctx context.Context, st *store.Store, path string) (store.ImportStats, error) {
 	return ImportWithOptions(ctx, st, ImportOptions{SourcePath: path})
 }
+
+const incrementalLookbackPKs = 200
 
 func ImportWithOptions(ctx context.Context, st *store.Store, opts ImportOptions) (store.ImportStats, error) {
 	sourcePath := defaultedPath(opts.SourcePath)
@@ -192,9 +198,20 @@ func ImportWithOptions(ctx context.Context, st *store.Store, opts ImportOptions)
 		return stats, err
 	}
 	defer func() { _ = os.RemoveAll(snap.Root) }()
+
+	maxPK, lastSource, cursorErr := st.IncrementalCursor(ctx)
+	incremental := cursorErr == nil && maxPK > 0 && lastSource == sourcePath
+	var afterPK int64
+	if incremental {
+		afterPK = maxPK - incrementalLookbackPKs
+		if afterPK < 0 {
+			afterPK = 0
+		}
+	}
+
 	reportImportProgress(opts.Progress, 2, 5, "reading WhatsApp databases")
 	extractStarted := time.Now()
-	data, err := Extract(ctx, snap)
+	data, err := ExtractSince(ctx, snap, afterPK)
 	stats.ExtractElapsed = time.Since(extractStarted)
 	if err != nil {
 		return stats, err
@@ -223,8 +240,14 @@ func ImportWithOptions(ctx context.Context, st *store.Store, opts ImportOptions)
 	stats.FinishedAt = time.Now().UTC()
 	reportImportProgress(opts.Progress, 4, 5, "writing archive indexes")
 	writeStarted := time.Now()
-	if err := st.ReplaceAll(ctx, stats, data.Contacts, data.Chats, data.Groups, data.Participants, data.Messages); err != nil {
-		return stats, err
+	if incremental {
+		if err := st.UpsertIncremental(ctx, stats, data.Contacts, data.Chats, data.Groups, data.Participants, data.Messages); err != nil {
+			return stats, err
+		}
+	} else {
+		if err := st.ReplaceAll(ctx, stats, data.Contacts, data.Chats, data.Groups, data.Participants, data.Messages); err != nil {
+			return stats, err
+		}
 	}
 	stats.WriteElapsed = time.Since(writeStarted)
 	stats.TotalElapsed = time.Since(started)
@@ -359,7 +382,7 @@ func readContacts(ctx context.Context, path string) ([]store.Contact, map[string
 	return contacts, names, rows.Err()
 }
 
-func readChats(ctx context.Context, path, sourceRoot string, names map[string]string) ([]store.Chat, []store.Group, []store.GroupParticipant, []store.Message, int, error) {
+func readChats(ctx context.Context, path, sourceRoot string, names map[string]string, afterSourcePK int64) ([]store.Chat, []store.Group, []store.GroupParticipant, []store.Message, int, error) {
 	db, closeFn, err := openReadOnly(ctx, path)
 	if err != nil {
 		return nil, nil, nil, nil, 0, err
@@ -382,7 +405,7 @@ func readChats(ctx context.Context, path, sourceRoot string, names map[string]st
 	if err != nil {
 		return nil, nil, nil, nil, 0, err
 	}
-	messages, mediaCount, err := readMessageRows(ctx, db, sourceRoot, names)
+	messages, mediaCount, err := readMessageRows(ctx, db, sourceRoot, names, afterSourcePK)
 	if err != nil {
 		return nil, nil, nil, nil, 0, err
 	}
@@ -575,14 +598,14 @@ func mergeParticipantRows(existing, candidate store.GroupParticipant) store.Grou
 	return merged
 }
 
-func readMessageRows(ctx context.Context, db *sql.DB, sourceRoot string, names map[string]string) ([]store.Message, int, error) {
+func readMessageRows(ctx context.Context, db *sql.DB, sourceRoot string, names map[string]string, afterSourcePK int64) ([]store.Message, int, error) {
 	// ZWAMESSAGE.ZPUSHNAME and ZWAGROUPMEMBER.ZFIRSTNAME are deliberately
 	// not read. In the current WhatsApp Desktop schema both columns carry
 	// base64-encoded protobuf message metadata, never names (checked against
 	// a live ChatStorage.sqlite, 2026-07-05: all 11,134 non-empty ZPUSHNAME
 	// values and all 20 non-empty ZFIRSTNAME values were protobuf blobs).
 	// Push names live in ZWAPROFILEPUSHNAME, already merged into names.
-	rows, err := db.QueryContext(ctx, `
+	query := `
 select m.Z_PK, coalesce(c.ZCONTACTJID,''), coalesce(c.ZPARTNERNAME,''), coalesce(m.ZSTANZAID,''), coalesce(m.ZISFROMME,0), cast(m.ZMESSAGEDATE as real),
        coalesce(m.ZTEXT,''), coalesce(m.ZMESSAGETYPE,0), coalesce(m.ZSTARRED,0), coalesce(m.ZFROMJID,''),
        coalesce(gm.ZMEMBERJID,''), coalesce(gm.ZCONTACTNAME,''),
@@ -590,8 +613,14 @@ select m.Z_PK, coalesce(c.ZCONTACTJID,''), coalesce(c.ZPARTNERNAME,''), coalesce
 from ZWAMESSAGE m
 left join ZWACHATSESSION c on c.Z_PK=m.ZCHATSESSION
 left join ZWAGROUPMEMBER gm on gm.Z_PK=m.ZGROUPMEMBER
-left join ZWAMEDIAITEM mi on mi.Z_PK=coalesce(nullif(m.ZMEDIAITEM, 0), (select mi2.Z_PK from ZWAMEDIAITEM mi2 where mi2.ZMESSAGE=m.Z_PK order by mi2.Z_PK limit 1))
-order by m.ZMESSAGEDATE asc, m.Z_PK asc`)
+left join ZWAMEDIAITEM mi on mi.Z_PK=coalesce(nullif(m.ZMEDIAITEM, 0), (select mi2.Z_PK from ZWAMEDIAITEM mi2 where mi2.ZMESSAGE=m.Z_PK order by mi2.Z_PK limit 1))`
+	var args []any
+	if afterSourcePK > 0 {
+		query += ` where m.Z_PK > ?`
+		args = append(args, afterSourcePK)
+	}
+	query += ` order by m.ZMESSAGEDATE asc, m.Z_PK asc`
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, 0, err
 	}

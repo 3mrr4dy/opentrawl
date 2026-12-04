@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/opentrawl/opentrawl/trawlers/whatsapp/internal/store/storedb"
@@ -47,6 +48,17 @@ type Store struct {
 	q     *storedb.Queries
 	path  string
 	owned bool
+
+	whoMu           sync.Mutex
+	whoRecordsReady bool
+	whoRecordsCache []whoCandidateRecord
+}
+
+func (s *Store) invalidateWhoCache() {
+	s.whoMu.Lock()
+	s.whoRecordsReady = false
+	s.whoRecordsCache = nil
+	s.whoMu.Unlock()
 }
 
 func ChatRef(jid string) string {
