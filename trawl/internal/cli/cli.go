@@ -34,6 +34,7 @@ type CLI struct {
 	Mcp           McpCmd           `cmd:"" help:"Serve read-only OpenTrawl MCP tools over stdio or --http"`
 	Connect       ConnectCmd       `cmd:"" help:"Auto-detect local agents, preview exact MCP and SKILL.md config diffs, and write scoped setup"`
 	Token         TokenCmd         `cmd:"" help:"Create, list or revoke per-agent source-scoped MCP access tokens"`
+	Sources       SourcesCmd       `cmd:"" help:"Turn sources on or off for trawl, updates and agents"`
 	Skill         SkillCmd         `cmd:"" help:"Print the bundled agent skill instructions"`
 	Complain      ComplainCmd      `cmd:"" hidden:"" help:"Record a local agent complaint about OpenTrawl search, output or ergonomics"`
 	Complaints    ComplaintsCmd    `cmd:"" hidden:"" help:"List local OpenTrawl agent complaints newest first"`

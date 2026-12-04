@@ -92,6 +92,23 @@ func buildRegisteredTrawlerManifestSnapshotForContext(
 	stateRoot string,
 	includeDisabledTrawlersInRegisteredTrawlerCatalog bool,
 ) registeredTrawlerManifestSnapshot {
+	return buildRegisteredTrawlerManifestSnapshotWithSwitches(
+		ctx,
+		stateRoot,
+		includeDisabledTrawlersInRegisteredTrawlerCatalog,
+		disabledSourceIdentities(stateRoot),
+	)
+}
+
+// buildRegisteredTrawlerManifestSnapshotWithSwitches applies the person's
+// source switches: a disabled source keeps its catalogue entry, marked not
+// enabled, but never becomes an installed trawler.
+func buildRegisteredTrawlerManifestSnapshotWithSwitches(
+	ctx context.Context,
+	stateRoot string,
+	includeDisabledTrawlersInRegisteredTrawlerCatalog bool,
+	disabledSources map[string]struct{},
+) registeredTrawlerManifestSnapshot {
 	snapshot := registeredTrawlerManifestSnapshot{
 		installedTrawlers:               make([]InstalledTrawler, 0, len(trawlerFactories)),
 		registeredTrawlerCatalogEntries: make([]*federation.RegisteredTrawlerCatalogEntry, 0, len(trawlerFactories)),
@@ -104,6 +121,16 @@ func buildRegisteredTrawlerManifestSnapshotForContext(
 			continue
 		}
 		registeredTrawlerManifestEntry := buildRegisteredTrawlerManifestEntry(registration)
+		if registeredTrawlerManifestEntry.registeredTrawlerManifestConstructionError == nil {
+			if _, switchedOff := disabledSources[trawlkit.RegisteredTrawlerIdentityText(
+				registeredTrawlerManifestEntry.registeredTrawlerManifest.GetRegisteredTrawler(),
+			)]; switchedOff {
+				registeredTrawlerIsEnabled = false
+				if !includeDisabledTrawlersInRegisteredTrawlerCatalog {
+					continue
+				}
+			}
+		}
 		registeredTrawlerManifestEntry.registeredTrawlerIsEnabled = registeredTrawlerIsEnabled
 		registeredTrawlerManifestEntry.registeredTrawlerReleaseState = federation.RegisteredTrawlerReleaseState_REGISTERED_TRAWLER_RELEASE_STATE_COMING_SOON
 		if registration.beta {
@@ -145,14 +172,15 @@ func buildRegisteredTrawlerManifestSnapshotForContext(
 			RegisteredTrawlerIsEnabled:    registeredTrawlerManifestEntry.registeredTrawlerIsEnabled,
 		})
 	}
-	appendBundledMultiCallPluginsToSnapshot(stateRoot, seenRegisteredTrawlerIdentities, &snapshot)
-	appendDiscoveredExternalPluginsToSnapshot(ctx, stateRoot, seenRegisteredTrawlerIdentities, &snapshot)
+	appendBundledMultiCallPluginsToSnapshot(stateRoot, seenRegisteredTrawlerIdentities, disabledSources, &snapshot)
+	appendDiscoveredExternalPluginsToSnapshot(ctx, stateRoot, seenRegisteredTrawlerIdentities, disabledSources, &snapshot)
 	return snapshot
 }
 
 func appendBundledMultiCallPluginsToSnapshot(
 	stateRoot string,
 	seenIdentities map[string]struct{},
+	disabledSources map[string]struct{},
 	snapshot *registeredTrawlerManifestSnapshot,
 ) {
 	bundled := pluginruntime.LoadBundledMultiCallPlugins(stateRoot, bundledMultiCallPlugins, false)
@@ -161,21 +189,23 @@ func appendBundledMultiCallPluginsToSnapshot(
 			seenIdentities[id] = struct{}{}
 		}
 	}
-	appendDiscoveredPluginsToSnapshot(bundled, snapshot)
+	appendDiscoveredPluginsToSnapshot(bundled, disabledSources, snapshot)
 }
 
 func appendDiscoveredExternalPluginsToSnapshot(
 	ctx context.Context,
 	stateRoot string,
 	builtInIdentities map[string]struct{},
+	disabledSources map[string]struct{},
 	snapshot *registeredTrawlerManifestSnapshot,
 ) {
 	discovered := pluginruntime.DiscoverExternalPlugins(ctx, stateRoot, builtInIdentities)
-	appendDiscoveredPluginsToSnapshot(discovered, snapshot)
+	appendDiscoveredPluginsToSnapshot(discovered, disabledSources, snapshot)
 }
 
 func appendDiscoveredPluginsToSnapshot(
 	discovered []pluginruntime.DiscoveredExternalPlugin,
+	disabledSources map[string]struct{},
 	snapshot *registeredTrawlerManifestSnapshot,
 ) {
 	for _, plugin := range discovered {
@@ -201,20 +231,32 @@ func appendDiscoveredPluginsToSnapshot(
 				RegisteredTrawlerDisplayName: id,
 			}
 		}
-		snapshot.installedTrawlers = append(snapshot.installedTrawlers, InstalledTrawler{
-			RegisteredTrawlerManifest: manifest,
-			TrawlerDiscoveryError:     discoveryErr,
-			Trawler:                   plugin.Trawler,
-		})
+		_, switchedOff := disabledSources[pluginSwitchIdentity(plugin, manifest)]
+		if !switchedOff {
+			snapshot.installedTrawlers = append(snapshot.installedTrawlers, InstalledTrawler{
+				RegisteredTrawlerManifest: manifest,
+				TrawlerDiscoveryError:     discoveryErr,
+				Trawler:                   plugin.Trawler,
+			})
+		}
 		if discoveryErr != nil {
 			continue
 		}
 		snapshot.registeredTrawlerCatalogEntries = append(snapshot.registeredTrawlerCatalogEntries, &federation.RegisteredTrawlerCatalogEntry{
 			RegisteredTrawlerManifest:     manifest,
 			RegisteredTrawlerReleaseState: federation.RegisteredTrawlerReleaseState_REGISTERED_TRAWLER_RELEASE_STATE_AVAILABLE,
-			RegisteredTrawlerIsEnabled:    true,
+			RegisteredTrawlerIsEnabled:    !switchedOff,
 		})
 	}
+}
+
+func pluginSwitchIdentity(plugin pluginruntime.DiscoveredExternalPlugin, manifest *federation.RegisteredTrawlerManifest) string {
+	if manifest != nil {
+		if identity := trawlkit.RegisteredTrawlerIdentityText(manifest.GetRegisteredTrawler()); identity != "" {
+			return identity
+		}
+	}
+	return strings.ToLower(strings.TrimSpace(plugin.PluginIdentifier))
 }
 
 func buildRegisteredTrawlerManifestEntry(registration trawlerRegistration) registeredTrawlerManifestEntry {
