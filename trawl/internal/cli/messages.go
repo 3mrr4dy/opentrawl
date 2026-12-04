@@ -14,6 +14,7 @@ type MessagesCmd struct {
 	After            string `name:"after" placeholder:"DATE" help:"On or after DATE (YYYY-MM-DD or full time)"`
 	Before           string `name:"before" placeholder:"DATE" help:"On or before DATE (YYYY-MM-DD or full time)"`
 	Limit            *int   `name:"limit" placeholder:"COUNT" help:"Maximum number of messages"`
+	Full             bool   `name:"full" help:"Show full untruncated message text and local media file paths"`
 }
 
 func replaceGloballyRoutableConversationLinkWithLocalShortReferenceForSelectedTrawler(
@@ -114,6 +115,10 @@ func (c *MessagesCmd) Run(r *Runtime) error {
 	}
 	if c.Limit != nil {
 		trawlerCommandArguments = append(trawlerCommandArguments, "--limit", strconv.Itoa(*c.Limit))
+	}
+	if c.Full {
+		trawlerCommandArguments = append(trawlerCommandArguments, "--full")
+		nextCommandBaseArguments = append(nextCommandBaseArguments, "--full")
 	}
 	return r.runDeclaredTrawlerCommand(
 		trawler,

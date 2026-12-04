@@ -233,6 +233,7 @@ func (r *Runtime) runDeclaredTrawlerCommand(
 	moreTrawlerCommandArgumentsBeforeMaximumReturnedRowCount []string,
 ) error {
 	arguments = namespaceCommandArguments(arguments)
+	arguments, fullMessageOutput := extractFullOutputFlag(arguments)
 	writesNoFiles, err := trawlkit.DeclaredTrawlerCommandWritesNoFiles(trawler.Trawler, arguments)
 	if err != nil {
 		return commandFailureFromTrawlerError(trawler, err)
@@ -258,6 +259,16 @@ func (r *Runtime) runDeclaredTrawlerCommand(
 		renderContext = renderContext.WithMoreTrawlerCommandArgumentsBeforeMaximumReturnedRowCount(
 			moreTrawlerCommandArgumentsBeforeMaximumReturnedRowCount,
 		)
+	}
+	if fullMessageOutput {
+		renderContext.FullMessageText = true
+		if installedTrawlerIdentityText(trawler) == "whatsapp" {
+			renderContext.MediaPathsByCanonicalRecordReference = lookupWhatsAppMediaPathsForMessageList(
+				r.ctx,
+				r.stateRoot,
+				response,
+			)
+		}
 	}
 	return r.output.WriteTrawlerCommandResponse(response, globallyRoutableTrawlLinksByCanonicalRecordReference, renderContext)
 }

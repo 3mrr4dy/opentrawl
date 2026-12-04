@@ -13,6 +13,8 @@ type TrawlerCommandRenderContext struct {
 	MoreTrawlerCommandArgumentsAfterTrawlInvocation []string
 	MoreTrawlerCommandMaximumReturnedRowCount       uint64
 	TrawlerSpecificCommandActions                   TrawlerSpecificCommandActions
+	FullMessageText                                 bool
+	MediaPathsByCanonicalRecordReference            map[string]string
 }
 
 func (context TrawlerCommandRenderContext) WithMoreTrawlerCommandArgumentsBeforeMaximumReturnedRowCount(
@@ -54,7 +56,11 @@ func (output TrawlCommandOutput) WriteTrawlerCommandResponse(
 	case *command.TrawlerCommandResponse_PhotoInspectionResponse:
 		err = writePhotoInspectionResponse(writer, typedResponse.PhotoInspectionResponse, globallyRoutableTrawlLinksByCanonicalRecordReference)
 	case *command.TrawlerCommandResponse_MessageListResponse:
-		err = writeTrawlerMessageListResponse(writer, typedResponse.MessageListResponse, globallyRoutableTrawlLinksByCanonicalRecordReference)
+		if context.FullMessageText {
+			err = writeTrawlerFullMessageListResponse(writer, typedResponse.MessageListResponse, globallyRoutableTrawlLinksByCanonicalRecordReference, context.MediaPathsByCanonicalRecordReference)
+		} else {
+			err = writeTrawlerMessageListResponse(writer, typedResponse.MessageListResponse, globallyRoutableTrawlLinksByCanonicalRecordReference)
+		}
 	case *command.TrawlerCommandResponse_ConversationListResponse:
 		err = writeConversationListResponse(writer, typedResponse.ConversationListResponse, globallyRoutableTrawlLinksByCanonicalRecordReference)
 	case *command.TrawlerCommandResponse_PersonListResponse:
